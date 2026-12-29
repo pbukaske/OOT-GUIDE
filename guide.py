@@ -5,6 +5,7 @@ Run `python guide.py` to download (or refresh) the guide by itself.
 import json
 import os
 import re
+import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -34,21 +35,24 @@ class Passage:
 # ---------- download ----------
 
 def _get(session, **params):
-    params |= {"format": "json", "formatversion": 2, "maxlag": 5}
-    for attempt in range(4):
+    params |= {"format": "json", "formatversion": 2}
+    for attempt in range(6):
         response = session.get(API, params=params, timeout=30)
         if response.status_code in (429, 503):
-            time.sleep(2 ** attempt)
+            wait = response.headers.get("Retry-After", "")
+            wait = int(wait) if wait.isdigit() else 5 * 2 ** attempt
+            if attempt == 5 or wait > 120:
+                break
+            print(f"Wikibooks said HTTP {response.status_code}; waiting {wait}s")
+            time.sleep(wait)
             continue
         response.raise_for_status()
         data = response.json()
-        if data.get("error", {}).get("code") == "maxlag":
-            time.sleep(2 ** attempt)
-            continue
         if "error" in data:
             raise RuntimeError(f"Wikibooks API error: {data['error'].get('info')}")
         return data
-    raise RuntimeError("Wikibooks is busy. Try again in a minute.")
+    raise RuntimeError(f"Wikibooks is limiting requests (HTTP {response.status_code}, asked to wait {wait}s). "
+                       "Pages downloaded so far are saved, so trying again later picks up from there.")
 
 
 def list_pages(session):
@@ -68,16 +72,21 @@ def download(on_progress=lambda done, total, title: None):
     # Wikimedia asks API clients to identify themselves.
     contact = os.getenv("GUIDE_CONTACT", "no contact set")
     session.headers["User-Agent"] = f"OcarinaGuideMVP/0.1 ({contact})"
+    pages = CACHE.parent / "pages"  # lets an interrupted download resume
+    pages.mkdir(parents=True, exist_ok=True)
     titles, passages = list_pages(session), []
     for number, title in enumerate(titles, 1):
-        html = _get(session, action="parse", page=title, prop="text")["parse"]["text"]
-        passages += parse_page(title, html)
+        saved = pages / (quote(title, safe="") + ".html")
+        if not saved.exists():
+            html = _get(session, action="parse", page=title, prop="text")["parse"]["text"]
+            saved.write_text(html, encoding="utf-8")
+            time.sleep(1)
+        passages += parse_page(title, saved.read_text(encoding="utf-8"))
         on_progress(number, len(titles), title)
-        time.sleep(0.2)
     if len(passages) < 20:
         raise RuntimeError(f"Only {len(passages)} passages found; the guide's layout may have changed.")
-    CACHE.parent.mkdir(exist_ok=True)
     CACHE.write_text(json.dumps([asdict(p) for p in passages], ensure_ascii=False, indent=1), encoding="utf-8")
+    shutil.rmtree(pages)
     return passages
 
 
