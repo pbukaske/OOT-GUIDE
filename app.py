@@ -1,12 +1,17 @@
 import os
 
+import certifi
+
+# Python on a Mac often has no certificates of its own, which breaks DSPy's connection.
+os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+
 import dspy
 import streamlit as st
 
 import guide
 from rag import OcarinaGuide
 
-DEFAULT_MODEL = os.getenv("GUIDE_MODEL", "anthropic/claude-haiku-5-5")
+DEFAULT_MODEL = os.getenv("GUIDE_MODEL", "gemini/gemini-3.5-flash-lite")
 EXAMPLES = ["How do I beat Phantom Ganon?", "How do I get the Hookshot?", "What does the Song of Time do?"]
 
 st.set_page_config(page_title="Ocarina Guide", page_icon="🧭")
@@ -32,7 +37,7 @@ def show_sources(sources):
 
 
 with st.sidebar:
-    model = st.text_input("Model", DEFAULT_MODEL, help="provider/model, for example openai/... or gemini/...")
+    model = st.text_input("Model", DEFAULT_MODEL, help="provider/model, for example openai/... or anthropic/...")
     api_key = st.text_input("API key", type="password",
                             help="Leave blank if it is set as an environment variable. It isn't saved.")
     if st.button("New chat"):
@@ -69,7 +74,9 @@ if question:
                 with dspy.context(lm=dspy.LM(model, api_key=api_key or None, max_tokens=2000)):
                     result = OcarinaGuide(index)(question=question, conversation=conversation)
         except Exception as error:
-            st.error(f"The model call failed. Check the model name and API key.\n\n{type(error).__name__}")
+            hint = ("Couldn't connect to the model provider." if "Transport" in type(error).__name__
+                    else "The model call failed. Check the model name and API key.")
+            st.error(f"{hint}\n\n{type(error).__name__} (details are in the terminal)")
             print(f"Model call failed: {error}")
             st.stop()
     sources = list(dict.fromkeys(
